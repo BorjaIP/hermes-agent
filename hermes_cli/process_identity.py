@@ -721,6 +721,8 @@ def reap_orphaned_mcp_helpers(*, project_root: Optional[Path] = None, kill_fn=No
 
 # Layer 3 — Windows job-object self-attach
 
+_CREATE_BREAKAWAY_FROM_JOB = 0x01000000  # spawn_owned strips it: an owned child stays in our jobs
+
 
 def _kill_process_tree_windows(proc) -> None:
     """Terminate *proc* and every still-alive descendant (npx.cmd → node.exe), Windows-only
@@ -1077,10 +1079,14 @@ def spawn_owned(argv, *, purpose: str, **popen_kwargs) -> subprocess.Popen:
     supervisor, so the child and every descendant that stays in its group die the moment this
     process dies by any cause (SIGKILL, OOM, crash). The child is recorded in the spawn ledger under
     ``purpose``. After stopping it yourself, ``release_process_group_once_empty(proc.pid, proc=proc)``.
-    Windows: a plain ``Popen`` with the caller's kwargs (the layer-3 job object covers ownership).
+    Windows: a plain ``Popen`` with the caller's kwargs minus ``CREATE_BREAKAWAY_FROM_JOB``: the
+    child stays in this process's jobs, so their teardown takes it down too (the layer-3 job and
+    the launching app's). A breakaway child escapes them, and a job that forbids breakaway (the
+    Desktop app's, an IDE's, Task Scheduler's) refuses the spawn with WinError 5 (#68128).
     """
     if os.name != "posix":
-        return subprocess.Popen(argv, **popen_kwargs)
+        flags = popen_kwargs.pop("creationflags", 0) & ~_CREATE_BREAKAWAY_FROM_JOB
+        return subprocess.Popen(argv, creationflags=flags, **popen_kwargs)
     proc = subprocess.Popen(argv, start_new_session=True, **popen_kwargs)
     own_process_groups([proc.pid])
     register_child(proc.pid, purpose)
